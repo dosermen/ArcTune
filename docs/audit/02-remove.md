@@ -44,4 +44,4 @@
 
 | # | Пункт | Статус | Комментарий |
 |---|-------|--------|-------------|
-| 1 | `subprocess.Popen(cmd, shell=True)` в `autotune/loader.py:start_external` | ✅ **исправить** | `shell=True` + строка = **command injection** при `external_cmd` из профиля/ввода. Нужно `shell=False` + список args. Это не REMOVE, но security fix в зоне ADD-инфраструктуры. |
+| 1 | `subprocess.Popen(cmd, shell=True)` в `autotune/loader.py:start_external` | ✅ **исправлено 2026-11-30** | `shell=True` + строка = **command injection** при `external_cmd` из профиля/ввода. Теперь `shell=False` + список аргументов (`split_command`), shell-операторы не исполняются. |

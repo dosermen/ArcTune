@@ -14,7 +14,9 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 import tempfile
+import time
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -28,6 +30,9 @@ DEFAULT_LOG_NAME = "logbook.jsonl"
 RESET_OC_FIELD = "reset_oc"
 #: Явный маркер возврата вентиляторов в авто (история, не цель отката).
 RESET_FANS_FIELD = "reset_fans"
+#: Поле кривой V/F. В отличие от числовых полей, «старое значение» — это сама
+#: кривая (снимок), поэтому для отката используется отдельный расчёт.
+VF_CURVE_FIELD = "vfCurve"
 #: Маркер сброса из старых версий (field="all"): считаем его сбросом OC.
 LEGACY_RESET_OC_FIELD = "all"
 
@@ -59,6 +64,8 @@ class LogEntry:
     device: str = ""
     note: str = ""
     restored: bool = False
+    #: Снимок кривой V/F ДО записи: [[мВ, МГц], …]. Для остальных полей — None.
+    curve: list[list[int]] | None = None
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -90,6 +97,10 @@ def compute_rollback_targets(entries: Iterable[LogEntry]) -> dict[str, float | N
             continue
         if entry.field == RESET_FANS_FIELD or _is_fan_field(entry.field):
             continue
+        if entry.field == VF_CURVE_FIELD:
+            # У vfCurve old/new — число точек, а не значение: цель отката
+            # считается отдельно (compute_vf_curve_target) по снимку кривой.
+            continue
         if entry.restored:
             # Поле восстановлено журналом — цель снимается до нового изменения.
             targets.pop(entry.field, None)
@@ -97,6 +108,33 @@ def compute_rollback_targets(entries: Iterable[LogEntry]) -> dict[str, float | N
         if entry.field not in targets and entry.old is not None:
             targets[entry.field] = entry.old
     return targets
+
+
+def compute_vf_curve_target(entries: Iterable[LogEntry]) -> list[tuple[int, int]] | None:
+    """Кривая V/F «как было» для отката (самый старый снимок после reset_oc).
+
+    Args:
+        entries: записи журнала в хронологическом порядке (старые → новые).
+
+    Returns:
+        Пары (мВ, МГц) или None, если снимка нет (старые записи журнала,
+        V/F ещё не менялась) либо последняя запись V/F уже восстановлена.
+    """
+    target: list[tuple[int, int]] | None = None
+    last: LogEntry | None = None
+    for entry in entries:
+        if entry.field in _RESET_OC_MARKERS:
+            target = None
+            last = None
+            continue
+        if entry.field != VF_CURVE_FIELD:
+            continue
+        last = entry
+        if target is None and entry.curve:
+            target = [(int(v), int(f)) for v, f in entry.curve]
+    if last is not None and last.restored:
+        return None
+    return target
 
 
 @dataclass
@@ -108,6 +146,65 @@ class Logbook:
     def __post_init__(self) -> None:
         self.path = Path(self.path)
 
+    @contextlib.contextmanager
+    def _locked(self):
+        """Эксклюзивная межпроцессная блокировка журнала (lock-файл рядом).
+
+        GUI и CLI могут писать журнал одновременно: без блокировки две записи
+        могут перемешаться, а ``mark_restored`` (чтение → перезапись) — потерять
+        строку, добавленную другим процессом между чтением и ``os.replace``.
+        Блокировка — отдельный ``*.lock``-файл: сам журнал при перезаписи
+        подменяется, и держать лок на нём нельзя.
+
+        На Windows — ``msvcrt.locking`` с ожиданием до 30 с, на POSIX — ``flock``.
+        """
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.path.with_name(self.path.name + ".lock")
+        with lock_path.open("a+b") as handle:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\0")  # msvcrt блокирует существующий байт
+                handle.flush()
+            handle.seek(0)
+            if sys.platform == "win32":
+                self._lock_windows(handle)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                if sys.platform == "win32":
+                    import msvcrt
+
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    @staticmethod
+    def _lock_windows(handle) -> None:
+        """Эксклюзивный лок на Windows с ожиданием до 30 с.
+
+        ``LK_LOCK`` ждёт только 10 с и падает при долгой операции другого
+        процесса (fsync на медленном диске). Неблокирующий захват в цикле
+        даёт предсказуемый таймаут и не превращает конкуренцию в сбой.
+        """
+        import msvcrt
+
+        deadline = time.monotonic() + 30.0
+        while True:
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
     def record(
         self,
         field_name: str,
@@ -115,8 +212,14 @@ class Logbook:
         new: float | None,
         device: str = "",
         note: str = "",
+        curve: list[tuple[int, int]] | None = None,
     ) -> LogEntry:
-        """Фиксирует изменение (append). Возвращает созданную запись."""
+        """Фиксирует изменение (append). Возвращает созданную запись.
+
+        Args:
+            curve: для V/F — снимок кривой ДО записи (пары мВ/МГц), чтобы
+                ``log --rollback`` мог вернуть её, а не только число точек.
+        """
         entry = LogEntry(
             timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             field=field_name,
@@ -124,9 +227,9 @@ class Logbook:
             new=new,
             device=device,
             note=note,
+            curve=[list(point) for point in curve] if curve else None,
         )
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as f:
+        with self._locked(), self.path.open("a", encoding="utf-8") as f:
             f.write(entry.to_json() + "\n")
             f.flush()
             os.fsync(f.fileno())  # запись переживает внезапное завершение процесса
@@ -134,12 +237,13 @@ class Logbook:
 
     def mark_restored(self, field_name: str) -> None:
         """Помечает последнюю активную запись поля как восстановленную."""
-        entries = self.read_all()
-        for e in reversed(entries):
-            if e.field == field_name and not e.restored:
-                e.restored = True
-                break
-        self._rewrite(entries)
+        with self._locked():
+            entries = self.read_all()
+            for e in reversed(entries):
+                if e.field == field_name and not e.restored:
+                    e.restored = True
+                    break
+            self._rewrite(entries)
 
     def read_all(self) -> list[LogEntry]:
         """Читает все записи (старые → новые)."""
@@ -186,8 +290,13 @@ class Logbook:
 
         Вентиляторы журналом не откатываются (для них есть ``reset --fans``),
         поэтому ``fan[*]`` и маркер ``reset_fans`` в цели не попадают.
+        Кривая V/F считается отдельно — см. :meth:`vf_curve_target`.
         """
         return compute_rollback_targets(self.read_all())
+
+    def vf_curve_target(self) -> list[tuple[int, int]] | None:
+        """Кривая V/F «как было» для отката (см. compute_vf_curve_target)."""
+        return compute_vf_curve_target(self.read_all())
 
     def _rewrite(self, entries: list[LogEntry]) -> None:
         """Атомарно перезаписывает журнал (используется только для mark_restored).

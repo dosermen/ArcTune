@@ -472,14 +472,22 @@ class IgclApi:
         self._api = handle.value
 
     def shutdown(self) -> None:
-        """ctlClose — освобождение handle API и (если загружали сами) DLL."""
-        if self._api is not None:
-            _check(self.loader.dll.ctlClose(CtlApiHandle(self._api)), "ctlClose")
+        """ctlClose — освобождение handle API и (если загружали сами) DLL.
+
+        Очистка идёт в ``finally``: ошибка ctlClose не должна оставлять объект
+        с «живым» handle и незакрытым собственным loader. Иначе повторный
+        shutdown снова закрывал бы тот же handle, а DLL держалась бы до конца
+        процесса. Ошибка ctlClose при этом не глотается — уходит вызывающему.
+        """
+        try:
+            if self._api is not None:
+                _check(self.loader.dll.ctlClose(CtlApiHandle(self._api)), "ctlClose")
+        finally:
             self._api = None
-        # Закрываем только собственный loader: чужой (передан снаружи) может
-        # использоваться другими потребителями — его ресурсы не наши.
-        if self._owns_loader:
-            self.loader.close()
+            # Закрываем только собственный loader: чужой (передан снаружи) может
+            # использоваться другими потребителями — его ресурсы не наши.
+            if self._owns_loader:
+                self.loader.close()
 
     def _require_api(self) -> int:
         if self._api is None:

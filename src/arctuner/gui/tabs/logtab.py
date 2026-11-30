@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 from arctuner.gui.context import ROLLBACKABLE_FIELDS
 from arctuner.gui.widgets import confirm_write
 from arctuner.i18n import tr
-from arctuner.logbook import LogEntry, compute_rollback_targets
+from arctuner.logbook import LogEntry, compute_rollback_targets, compute_vf_curve_target
 
 
 class LogTab(QWidget):
@@ -122,11 +122,20 @@ class LogTab(QWidget):
         (ROLLBACKABLE_FIELDS) — вентиляторы возвращаются кнопкой на вкладке
         «Вентиляторы», fan[*] в журнале остаётся историей.
         """
-        return [
+        rows = [
             tr(f"{field}: восстановить {value:g}", f"{field}: restore {value:g}")
             for field, value in compute_rollback_targets(entries).items()
             if field in ROLLBACKABLE_FIELDS and value is not None
         ]
+        curve = compute_vf_curve_target(entries)
+        if curve is not None:
+            rows.append(
+                tr(
+                    f"vfCurve: восстановить кривую ({len(curve)} точек)",
+                    f"vfCurve: restore curve ({len(curve)} points)",
+                )
+            )
+        return rows
 
     def _on_rollback(self) -> None:
         targets = self._rollback_targets(self._entries)

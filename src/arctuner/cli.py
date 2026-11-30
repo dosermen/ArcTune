@@ -789,13 +789,16 @@ def cmd_log(args: argparse.Namespace) -> int:
 
     if args.rollback:
         targets = log.rollback_targets()
-        if not targets:
+        curve_target = log.vf_curve_target()
+        if not targets and curve_target is None:
             print("Нечего откатывать — журнал пуст или нет исходных значений.")
             return 0
         if not args.yes:
             print("⚠️  Откат к исходным значениям журнала:")
             for k, v in targets.items():
                 print(f"    {k} <- {v}")
+            if curve_target is not None:
+                print(f"    vfCurve <- {len(curve_target)} точек (кривая из журнала)")
             try:
                 ans = input("Подтвердить? [y/N]: ")
             except EOFError:
@@ -831,6 +834,21 @@ def cmd_log(args: argparse.Namespace) -> int:
                         continue
                     print(f"  {name} <- {value}  (восстановлено)")
                     log.mark_restored(name)
+                if curve_target is not None:
+                    # V/F — не число: возвращаем снимок кривой из журнала.
+                    from arctuner.tuner import VfPoint, apply_vf_curve
+
+                    try:
+                        apply_vf_curve(
+                            api,
+                            handle,
+                            [VfPoint(float(v), float(f)) for v, f in curve_target],
+                        )
+                    except SafetyLimitError as e:
+                        print(f"  vfCurve: [BLOCK] {e}")
+                    else:
+                        print(f"  vfCurve <- {len(curve_target)} точек  (восстановлено)")
+                        log.mark_restored("vfCurve")
         except SafetyLimitError as e:
             print(f"[BLOCK] {e}")
             return 1

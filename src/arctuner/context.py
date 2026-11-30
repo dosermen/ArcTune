@@ -128,10 +128,14 @@ class GpuContext:
         try:
             found = find_arc_adapter(api)
         except Exception:
-            api.shutdown()
+            # Закрытие не должно подменять исходную ошибку: пользователю нужна
+            # причина, по которой не удался поиск устройства, а не сбой ctlClose.
+            with contextlib.suppress(IgclError, OSError):
+                api.shutdown()
             raise
         if not found:
-            api.shutdown()
+            with contextlib.suppress(IgclError, OSError):
+                api.shutdown()
             raise SafetyLimitError("дискретная Intel Arc не найдена")
         handle, info = found
         self._api, self._handle, self._info = api, handle, info
@@ -229,6 +233,7 @@ class GpuContext:
         old: float | None,
         new: float | None,
         note: str = "",
+        curve: list[tuple[int, int]] | None = None,
     ) -> None:
         """Пишет изменение в журнал с именем устройства текущей сессии."""
         self._log.record(
@@ -237,6 +242,7 @@ class GpuContext:
             new,
             device=self._info.name if self._info else "",
             note=note,
+            curve=curve,
         )
 
     def _restore_old(
@@ -386,11 +392,19 @@ class GpuContext:
 
     def apply_vf_curve(self, points: list[VfPoint]) -> WriteReport:
         api, handle = self._require()
-        # Старую кривую читаем ДО записи: при сбое журнала её нужно вернуть.
+        # Старую кривую читаем ДО записи: при сбое журнала её нужно вернуть,
+        # а в самом журнале она остаётся снимком для `log --rollback`.
         old_curve = api.read_vf_curve(handle)
+        old_snapshot = [(p.voltage, p.frequency) for p in old_curve] or None
         report = tuner.apply_vf_curve(api, handle, points)
         try:
-            self._record(report.field, report.old, report.new, note=report.note)
+            self._record(
+                report.field,
+                report.old,
+                report.new,
+                note=report.note,
+                curve=old_snapshot,
+            )
         except OSError as exc:
             detail = "старая кривая не прочитана — состояние V/F неизвестно"
             if old_curve:
@@ -447,6 +461,12 @@ class GpuContext:
             fn(api, handle, value)
             self._log.mark_restored(name)
             done.append((name, value))
+        # Кривая V/F не число: откатывается отдельно, по снимку из журнала.
+        curve = self._log.vf_curve_target()
+        if curve is not None:
+            tuner.apply_vf_curve(api, handle, [VfPoint(float(v), float(f)) for v, f in curve])
+            self._log.mark_restored("vfCurve")
+            done.append(("vfCurve", float(len(curve))))
         return done
 
     def __enter__(self) -> GpuContext:

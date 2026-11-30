@@ -481,6 +481,33 @@ class TestLoader:
         monkeypatch.setattr(loader.subprocess, "Popen", fake_popen)
         assert loader.start_external("anything") is None
 
+    def test_start_external_passes_args_without_shell(self, monkeypatch) -> None:
+        """Стрессер запускается списком аргументов, shell не участвует."""
+        captured: dict[str, object] = {}
+
+        def fake_popen(args, **kwargs: object):
+            captured["args"] = args
+            captured["kwargs"] = kwargs
+            return object()
+
+        monkeypatch.setattr(loader.subprocess, "Popen", fake_popen)
+
+        assert loader.start_external('"C:\\Program Files\\bench.exe" --run 60') is not None
+        assert captured["args"] == ["C:\\Program Files\\bench.exe", "--run", "60"]
+        assert captured["kwargs"]["shell"] is False
+
+    def test_split_command_does_not_execute_shell_operators(self) -> None:
+        """`&&`/`|` остаются аргументами, а не командами оболочки."""
+        assert loader.split_command("bench.exe && calc.exe") == [
+            "bench.exe",
+            "&&",
+            "calc.exe",
+        ]
+
+    def test_split_command_rejects_empty(self) -> None:
+        with pytest.raises(loader.SafetyLimitError):
+            loader.split_command("   ")
+
     def test_terminate_stress_uses_taskkill_on_windows(self, monkeypatch) -> None:
         """Windows: завершение дети+родители — taskkill /T /F; затем wait."""
         monkeypatch.setattr(loader.sys, "platform", "win32")
@@ -836,6 +863,66 @@ class TestContextJournalConsistency:
         ctx._api = FanApi()  # type: ignore[assignment]
         with pytest.raises(SafetyLimitError, match="maxRPM неизвестен"):
             ctx.set_fan_speed(0, 1800)
+
+    def test_apply_vf_curve_journals_curve_snapshot(self, monkeypatch) -> None:
+        """В журнал уходит снимок старой кривой — иначе откат V/F невозможен."""
+        ctx = self._ctx()
+
+        class Pt:
+            def __init__(self, voltage: int, frequency: int) -> None:
+                self.voltage = voltage
+                self.frequency = frequency
+
+        class VfApi:
+            def read_vf_curve(self, handle: object) -> list[Pt]:
+                return [Pt(700, 400), Pt(800, 1200)]
+
+        records: list[tuple[str, object]] = []
+
+        class CaptureLog:
+            def record(self, field: str, old: object, new: object, **kwargs: object) -> None:
+                records.append((field, kwargs.get("curve")))
+
+        ctx._api = VfApi()  # type: ignore[assignment]
+        ctx._log = CaptureLog()  # type: ignore[assignment]
+        monkeypatch.setattr(
+            "arctuner.context.tuner.apply_vf_curve",
+            lambda api, handle, points: WriteReport("vfCurve", 2.0, 2.0),
+        )
+
+        ctx.apply_vf_curve([VfPoint(700, 400), VfPoint(900, 2000)])
+
+        assert records == [("vfCurve", [(700, 400), (800, 1200)])]
+
+    def test_rollback_restores_vf_curve_from_journal(self, monkeypatch) -> None:
+        """Откат применяет снимок кривой и помечает запись восстановленной."""
+        ctx = self._ctx()
+        restored: list[str] = []
+
+        class FakeLog:
+            def rollback_targets(self) -> dict[str, float | None]:
+                return {}
+
+            def vf_curve_target(self) -> list[tuple[int, int]]:
+                return [(700, 400), (800, 1200)]
+
+            def mark_restored(self, field: str) -> None:
+                restored.append(field)
+
+        ctx._log = FakeLog()  # type: ignore[assignment]
+        applied: list[list[tuple[float, float]]] = []
+
+        def fake_apply(api: object, handle: object, points: list[VfPoint]) -> WriteReport:
+            applied.append([(p.voltage_mv, p.freq_mhz) for p in points])
+            return WriteReport("vfCurve", 2.0, 2.0)
+
+        monkeypatch.setattr("arctuner.context.tuner.apply_vf_curve", fake_apply)
+
+        done = ctx.rollback()
+
+        assert applied == [[(700.0, 400.0), (800.0, 1200.0)]]
+        assert restored == ["vfCurve"]
+        assert done == [("vfCurve", 2.0)]
 
     def test_apply_vf_curve_restores_old_curve_on_journal_failure(self, monkeypatch) -> None:
         """Сбой журнала после записи V/F → старая кривая возвращается."""

@@ -5,18 +5,22 @@
 `read_telemetry`, поэтому модуль не привязан к IgclApi напрямую.
 
 Внешний стресс-нагрузчик запускается один раз перед поиском (external_cmd
-в TuningConfig) и останавливается ПОСЛЕ поиска. На Windows потомки
-cmd.exe (shell=True) не умирают от terminate() — используется taskkill /T.
+в TuningConfig) и останавливается ПОСЛЕ поиска. Команда из профиля
+разбирается на [exe, arg...] и запускается без shell: `&&`, `|`, `%VAR%`
+и прочий shell-синтаксис не исполняются. Потомки процесса снимаются
+через taskkill /T.
 """
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 import sys
 import time
 from collections.abc import Callable
 
 from arctuner.igcl.api import TelemetrySnapshot
+from arctuner.tuner import SafetyLimitError
 
 # Запуск из GUI: окно консоли не должно вспыхивать (на не-Windows — 0).
 _NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -116,29 +120,59 @@ def launch_stress(
     return False
 
 
+def split_command(cmd: str) -> list[str]:
+    """Разбирает строку команды на [exe, arg...] без участия shell.
+
+    Windows-пути с пробелами задаются в кавычках; кавычки снимаются, чтобы
+    Popen получил чистый аргумент. ``posix=False`` сохраняет обратные слэши
+    в путях (``C:\\Program Files\\...``), которые posix-режим съел бы.
+
+    Args:
+        cmd: строка команды из профиля/настройки, например
+            ``"C:\\bench\\bench.exe" --run 60``.
+
+    Returns:
+        Непустой список: первый элемент — исполняемый файл, далее аргументы.
+
+    Raises:
+        SafetyLimitError: пустая команда или незакрытая кавычка.
+    """
+    try:
+        parts = shlex.split(cmd, posix=False)
+    except ValueError as exc:
+        raise SafetyLimitError(f"команда стресс-нагрузчика не разбирается: {exc}") from exc
+    if not parts:
+        raise SafetyLimitError("команда стресс-нагрузчика пуста")
+    return [
+        part[1:-1] if len(part) >= 2 and part[0] == part[-1] and part[0] in "\"'" else part
+        for part in parts
+    ]
+
+
 def start_external(cmd: str) -> subprocess.Popen | None:
-    """Запускает внешний стресс-нагрузчик.
+    """Запускает внешний стресс-нагрузчик без shell.
 
     Returns:
         Объект процесса; None — запуск не удался (файл не найден и т.п.).
     """
     try:
+        args = split_command(cmd)
         return subprocess.Popen(
-            cmd,
-            shell=True,
+            args,
+            shell=False,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=_NO_WINDOW,  # окно консоли не должно вспыхивать из GUI
         )
-    except OSError:
+    except (OSError, SafetyLimitError):
         return None
 
 
 def terminate_stress(proc: subprocess.Popen) -> None:
     """Останавливает стресс-нагрузчик вместе с дочерними процессами.
 
-    Windows: shell=True держит cmd.exe-прослойку, terminate() убивает только
-    её — потомки остаются. taskkill /T снимает всё дерево по PID.
+    Windows: нагрузчик может породить свои процессы — terminate() снимет
+    только родителя, поэтому дерево снимается taskkill /T по PID.
     """
     if sys.platform == "win32":
         subprocess.run(

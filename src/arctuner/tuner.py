@@ -431,6 +431,20 @@ def apply_vf_curve(api: IgclApi, handle, points: list[VfPoint]) -> WriteReport:
         arr[i].voltage = round(p.voltage_mv)
         arr[i].frequency = round(p.freq_mhz)
 
+    # IGCL принимает только целые мВ/МГц, поэтому записываются округлённые
+    # значения. Округление может слить соседние точки в одну координату
+    # (например, 1000.2 и 1000.4 мВ → 1000): проверяем уже то, что уйдёт
+    # в драйвер, а не исходные дробные точки.
+    rounded = [VfPoint(float(arr[i].voltage), float(arr[i].frequency)) for i in range(len(points))]
+    validate_vf_curve(rounded)
+    for i in range(1, len(rounded)):
+        if rounded[i] == rounded[i - 1]:
+            raise SafetyLimitError(
+                f"V/F[{i}]: после округления до целых мВ/МГц точка совпала с предыдущей "
+                f"({rounded[i].voltage_mv:.0f} мВ, {rounded[i].freq_mhz:.0f} МГц) — "
+                f"разнесите соседние точки"
+            )
+
     _ensure_waiver(api, handle)  # igcl_api.h: waiver обязателен перед записью кривой
     code = api.loader.dll.ctlOverclockWriteCustomVFCurve(handle, len(points), arr)
     if code != T.CTL_RESULT_SUCCESS:

@@ -26,6 +26,73 @@ def test_empty_logbook(tmp_path) -> None:
     assert log.rollback_targets() == {}
 
 
+def _record_many(path: str, count: int) -> None:
+    """Пишет count записей из отдельного процесса (для теста блокировки)."""
+    from pathlib import Path as _Path
+
+    log = Logbook(_Path(path))
+    for i in range(count):
+        log.record("powerLimit", float(i), float(i + 1), note="proc")
+
+
+def test_concurrent_processes_append_without_loss(tmp_path) -> None:
+    """Четыре процесса пишут в один журнал — все строки целы и на месте."""
+    import multiprocessing as mp
+
+    path = tmp_path / "log.jsonl"
+    procs = [mp.Process(target=_record_many, args=(str(path), 20)) for _ in range(3)]
+    for proc in procs:
+        proc.start()
+    for proc in procs:
+        proc.join(timeout=180)
+
+    assert all(proc.exitcode == 0 for proc in procs)
+    entries = Logbook(path).read_all()
+    assert len(entries) == 60  # ни одна запись не потерялась и не разорвана
+    assert {e.field for e in entries} == {"powerLimit"}
+
+
+def test_record_creates_lock_file(tmp_path) -> None:
+    """Блокировка — отдельный *.lock: сам журнал перезаписывается атомарно."""
+    path = tmp_path / "log.jsonl"
+    Logbook(path).record("powerLimit", 100.0, 110.0)
+    assert (tmp_path / "log.jsonl.lock").exists()
+
+
+def test_vf_curve_is_not_a_numeric_rollback_target(tmp_path) -> None:
+    """vfCurve не попадает в числовые цели: old/new там — число точек."""
+    log = Logbook(tmp_path / "log.jsonl")
+    log.record("vfCurve", 2.0, 3.0, curve=[(700, 400), (800, 1200)])
+    assert log.rollback_targets() == {}
+
+
+def test_vf_curve_target_returns_oldest_snapshot(tmp_path) -> None:
+    """Цель отката V/F — самый старый снимок после последнего сброса OC."""
+    log = Logbook(tmp_path / "log.jsonl")
+    log.record("vfCurve", 2.0, 3.0, curve=[(700, 400), (800, 1200)])
+    log.record("vfCurve", 3.0, 3.0, curve=[(700, 400), (900, 2000)])
+    assert log.vf_curve_target() == [(700, 400), (800, 1200)]
+
+
+def test_vf_curve_target_cleared_by_reset_and_restore(tmp_path) -> None:
+    """Сброс OC и уже выполненный откат снимают цель V/F."""
+    log = Logbook(tmp_path / "log.jsonl")
+    log.record("vfCurve", 2.0, 3.0, curve=[(700, 400), (800, 1200)])
+    log.record(RESET_OC_FIELD, None, None)
+    assert log.vf_curve_target() is None
+
+    log.record("vfCurve", 2.0, 3.0, curve=[(700, 400), (800, 1200)])
+    log.mark_restored("vfCurve")
+    assert log.vf_curve_target() is None
+
+
+def test_vf_curve_entry_without_snapshot_is_not_rollbackable(tmp_path) -> None:
+    """Старые записи журнала (без снимка) честно не дают цели отката."""
+    log = Logbook(tmp_path / "log.jsonl")
+    log.record("vfCurve", 2.0, 3.0)  # curve=None — как в журналах до 0.4.1
+    assert log.vf_curve_target() is None
+
+
 def test_record_and_read(tmp_path) -> None:
     log = Logbook(tmp_path / "log.jsonl")
     log.record("powerLimit", 100.0, 110.0, device="B580", note="тест")
