@@ -44,6 +44,16 @@ Windows x64 CLI/GUI архивы с SHA-256 контрольными сумма�
 
 9. Дождитесь зелёного workflow `Release` в GitHub Actions. Проверьте состав
    опубликованного релиза и SHA-256 суммы архивов перед распространением.
+   Workflow также публикует build provenance (SLSA); подлинность архива
+   проверяется командой:
+
+   ```powershell
+   gh attestation verify arctune-cli-x64.zip --repo dosermen/ArcTune
+   ```
+
+   Пока проект в статусе Alpha, релиз помечается `prerelease: true`
+   (`.github/workflows/release.yml`). При выходе из Alpha этот флаг нужно
+   снять — иначе стабильные версии останутся в списке pre-releases.
 
 Если проверки или сборка не прошли, не создавайте новый тег для той же версии:
 исправьте проблему, обновите релизный коммит и используйте новый patch-номер.
