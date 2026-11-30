@@ -17,6 +17,8 @@
 
 ## [Unreleased]
 
+## [0.4.1] — 2026-11-30
+
 ### Добавлено
 
 - **Аттестация релизных артефактов (build provenance).** Workflow `Release`
