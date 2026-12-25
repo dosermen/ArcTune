@@ -264,6 +264,21 @@ def test_overlay_shows_watts_when_available(settings, qapp, snapshot) -> None:
     win.deleteLater()
 
 
+def test_overlay_shows_board_power(settings, qapp, snapshot) -> None:
+    """Полная мощность платы доступна как отдельная ячейка оверлея."""
+    from dataclasses import replace
+
+    win = OverlayWindow()
+    win.show()
+    win.set_visible_cells(("board_power",))
+    win.on_telemetry(replace(snapshot, card_power_w=205.0))
+    assert win._cells["board_power"].text() == "205 Вт"
+
+    win.on_telemetry(snapshot)
+    assert win._cells["board_power"].text() == "—"
+    win.deleteLater()
+
+
 def test_overlay_shows_load_and_vram_usage(settings, qapp, snapshot) -> None:
     """Ячейки load/vram_used: % LoadMeter и занятость в ГиБ, итог — в подсказке."""
     win = OverlayWindow()
@@ -345,6 +360,17 @@ def test_mini_chart_plots_fps_on_its_own_axis(qapp, snapshot) -> None:
     assert chart._series["fps"][0].count() == 1
     assert chart._axis_fps.titleText() == "FPS"
     assert chart._axis_fps.max() >= 165.0
+    chart.deleteLater()
+
+
+def test_mini_chart_plots_board_power(qapp, snapshot) -> None:
+    """Полная мощность платы доступна как серия мини-графика оверлея."""
+    chart = MiniChart(30)
+    chart.set_series(("board_power",))
+    chart.push(1.0, replace(snapshot, card_power_w=205.0))
+
+    assert chart._series["board_power"][0].count() == 1
+    assert chart._samples[-1][1]["board_power"] == 205.0
     chart.deleteLater()
 
 

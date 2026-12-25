@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
+from pathlib import Path
 from typing import cast
 
 from PySide6.QtCharts import QChartView
-from PySide6.QtCore import QMetaObject, QProcess, Qt, QThread, QTimer, Slot
-from PySide6.QtGui import QAction, QActionGroup
+from PySide6.QtCore import QMetaObject, QProcess, Qt, QThread, QTimer, QUrl, Slot
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QStatusBar,
     QStyle,
+    QSystemTrayIcon,
     QTabWidget,
 )
 
@@ -42,6 +47,15 @@ from arctuner.gui.scale import (
     restart_env,
     save_scale,
 )
+from arctuner.gui.startup import (
+    load_close_to_tray,
+    load_start_minimized,
+    load_start_with_windows,
+    save_close_to_tray,
+    save_start_minimized,
+    save_start_with_windows,
+    sync_startup_entry,
+)
 from arctuner.gui.tabs import (
     AutoTuneTab,
     DeviceTab,
@@ -53,6 +67,15 @@ from arctuner.gui.tabs import (
     VfTab,
 )
 from arctuner.gui.theme import apply_theme, flame_icon, load_theme, save_theme
+from arctuner.gui.updates import (
+    ReleaseInfo,
+    UpdateCheckTask,
+    UpdateDownloadTask,
+    automatic_check_due,
+    load_automatic_update_checks,
+    mark_update_check_completed,
+    save_automatic_update_checks,
+)
 from arctuner.gui.worker import GpuWorker
 from arctuner.i18n import (
     LANGUAGE_LABELS,
@@ -157,6 +180,13 @@ class MainWindow(QMainWindow):
         # Асинхронное закрытие: окно не ждёт воркера (он может быть занят
         # engine.run/watchdog), а завершает поток по сигналу shutdown_done.
         self._closing = False
+        self._tray_exit_requested = False
+        self._update_task: UpdateCheckTask | None = None
+        self._update_download_task: UpdateDownloadTask | None = None
+        self._available_release: ReleaseInfo | None = None
+
+        # Системный трей и сворачивание старта/закрытия.
+        self._build_tray()
 
         # Оверлей создан в начале __init__ (нужен и вкладке, и меню «Вид»);
         # телеметрия приходит из _wire_worker.
@@ -184,6 +214,11 @@ class MainWindow(QMainWindow):
 
         self._thread.start()
         self._timer.start()
+        if load_automatic_update_checks() and automatic_check_due():
+            QTimer.singleShot(
+                2000,
+                lambda: self._check_for_updates() if load_automatic_update_checks() else None,
+            )
 
     # --- сигнальная разводка ---
 
@@ -400,8 +435,287 @@ class MainWindow(QMainWindow):
         self._auto_rollback_action.triggered.connect(save_auto_rollback)
         self._auto_rollback_action.triggered.connect(self._worker.set_auto_rollback)
         menu.addAction(self._auto_rollback_action)
+
+        menu.addSeparator()
+        self._start_windows_action = QAction(
+            tr("Запускать вместе с Windows", "Start with Windows"),
+            self,
+            checkable=True,
+        )
+        self._start_windows_action.setChecked(load_start_with_windows())
+        self._start_windows_action.triggered.connect(save_start_with_windows)
+        menu.addAction(self._start_windows_action)
+
+        self._start_minimized_action = QAction(
+            tr("Запускать свернутым в трей", "Start minimized to tray"),
+            self,
+            checkable=True,
+        )
+        self._start_minimized_action.setChecked(load_start_minimized())
+        self._start_minimized_action.triggered.connect(save_start_minimized)
+        menu.addAction(self._start_minimized_action)
+
+        self._close_tray_action = QAction(
+            tr("Сворачивать в трей при закрытии", "Minimize to tray on close"),
+            self,
+            checkable=True,
+        )
+        self._close_tray_action.setChecked(load_close_to_tray())
+        self._close_tray_action.triggered.connect(save_close_to_tray)
+        menu.addAction(self._close_tray_action)
+
+        self._automatic_updates_action = QAction(
+            tr("Проверять обновления автоматически", "Check for updates automatically"),
+            self,
+            checkable=True,
+        )
+        self._automatic_updates_action.setChecked(load_automatic_update_checks())
+        self._automatic_updates_action.triggered.connect(save_automatic_update_checks)
+        menu.addAction(self._automatic_updates_action)
+
+        self._check_updates_action = QAction(tr("Проверить обновления", "Check for updates"), self)
+        self._check_updates_action.triggered.connect(self._check_for_updates)
+        menu.addAction(self._check_updates_action)
+
+        self._download_update_action = QAction(
+            tr("Открыть страницу обновления", "Open update page"), self
+        )
+        self._download_update_action.setEnabled(False)
+        self._download_update_action.triggered.connect(self._open_update_page)
+        menu.addAction(self._download_update_action)
+
+        self._install_update_action = QAction(
+            tr("Скачать и установить…", "Download and install…"), self
+        )
+        self._install_update_action.setEnabled(False)
+        self._install_update_action.triggered.connect(self._download_update)
+        menu.addAction(self._install_update_action)
+
         # Начальное значение из настроек — воркер уже в своём потоке (queued).
         self._worker.set_auto_rollback(self._auto_rollback_action.isChecked())
+        sync_startup_entry()
+
+    def _build_tray(self) -> None:
+        """Создает системный трей и действия показа/выхода."""
+        self._tray = QSystemTrayIcon(app_icon(), self)
+        self._tray.setToolTip("ArcTune — Intel Arc")
+
+        tray_menu = QMenu(self)
+        show_action = tray_menu.addAction(tr("Показать", "Show"))
+        show_action.triggered.connect(self._restore_from_tray)
+        hide_action = tray_menu.addAction(tr("Свернуть в трей", "Minimize to tray"))
+        hide_action.triggered.connect(self.minimize_to_tray)
+        tray_menu.addSeparator()
+        exit_action = tray_menu.addAction(tr("Выход", "Exit"))
+        exit_action.triggered.connect(self._exit_from_tray)
+        self._tray.setContextMenu(tray_menu)
+        self._tray.activated.connect(self._on_tray_activated)
+
+    @Slot()
+    def _check_for_updates(self) -> None:
+        """Запускает не более одной проверки обновлений в фоне."""
+        if self._update_task is not None:
+            return
+        self._check_updates_action.setEnabled(False)
+        self._status.showMessage(tr("Проверка обновлений…", "Checking for updates…"))
+        task = UpdateCheckTask()
+        self._update_task = task
+        task.signals.completed.connect(self._on_update_check_completed)
+        task.signals.failed.connect(self._on_update_check_failed)
+        task.start()
+
+    @Slot(object)
+    def _on_update_check_completed(self, release: ReleaseInfo | None) -> None:
+        mark_update_check_completed()
+        self._update_task = None
+        self._check_updates_action.setEnabled(True)
+        self._available_release = release
+        self._download_update_action.setEnabled(release is not None)
+        can_install = self._can_install_update(release)
+        self._install_update_action.setEnabled(can_install)
+        if release is None:
+            self._status.showMessage(
+                tr("Установлена последняя версия ArcTune.", "ArcTune is up to date."),
+                8000,
+            )
+            return
+        if can_install:
+            update_message = tr(
+                f"Доступна ArcTune {release.version}; установку можно запустить из меню «Инструменты».",
+                f"ArcTune {release.version} is available; start installation from the Tools menu.",
+            )
+        else:
+            update_message = tr(
+                f"Доступна ArcTune {release.version}. Для этой portable-копии откройте страницу релиза и замените EXE вручную.",
+                f"ArcTune {release.version} is available. Open the release page and replace the EXE manually for this portable copy.",
+            )
+        self._status.showMessage(update_message, 15000)
+        if self._tray.isVisible():
+            self._tray.showMessage(
+                "ArcTune",
+                tr(
+                    f"Доступно обновление {release.version}",
+                    f"Version {release.version} is available",
+                ),
+                QSystemTrayIcon.MessageIcon.Information,
+                8000,
+            )
+
+    @Slot(str)
+    def _on_update_check_failed(self, message: str) -> None:
+        mark_update_check_completed()
+        self._update_task = None
+        self._check_updates_action.setEnabled(True)
+        self._status.showMessage(
+            tr(
+                f"Проверка обновлений не удалась: {message}",
+                f"Update check failed: {message}",
+            ),
+            10000,
+        )
+
+    @Slot()
+    def _open_update_page(self) -> None:
+        """Открывает страницу релиза для ручного скачивания и установки."""
+        if self._available_release is not None:
+            QDesktopServices.openUrl(QUrl(self._available_release.page_url))
+
+    @Slot()
+    def _download_update(self) -> None:
+        """Спрашивает согласие и скачивает только asset с опубликованным digest."""
+        release = self._available_release
+        if release is None or release.asset_size is None or self._update_download_task is not None:
+            return
+        asset_size = release.asset_size
+        answer = QMessageBox.question(
+            self,
+            tr("Обновление ArcTune", "ArcTune update"),
+            tr(
+                f"Скачать ArcTune {release.version} ({asset_size // (1024 * 1024)} МБ) "
+                f"и проверить SHA-256? Приложение пока останется открытым.",
+                f"Download ArcTune {release.version} ({asset_size // (1024 * 1024)} MB) "
+                "and verify its SHA-256? The application will remain open for now.",
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._install_update_action.setEnabled(False)
+        self._status.showMessage(
+            tr("Загрузка и проверка обновления…", "Downloading and verifying update…")
+        )
+        task = UpdateDownloadTask(release)
+        self._update_download_task = task
+        task.signals.completed.connect(self._on_update_downloaded)
+        task.signals.failed.connect(self._on_update_download_failed)
+        task.start()
+
+    @Slot(str)
+    def _on_update_downloaded(self, archive_path: str) -> None:
+        task = self._update_download_task
+        downloaded_release = task.release if task is not None else None
+        self._update_download_task = None
+        self._install_update_action.setEnabled(False)
+        if downloaded_release is None:
+            Path(archive_path).unlink(missing_ok=True)
+            return
+        release = downloaded_release
+        answer = QMessageBox.question(
+            self,
+            tr("Обновление проверено", "Update verified"),
+            tr(
+                f"SHA-256 ArcTune {release.version} подтверждён GitHub API. "
+                "Закрыть приложение и установить обновление сейчас? Будет сохранена резервная копия.",
+                f"ArcTune {release.version} SHA-256 matches the GitHub API. "
+                "Close the application and install now? A backup will be kept.",
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            Path(archive_path).unlink(missing_ok=True)
+            self._install_update_action.setEnabled(True)
+            return
+        helper = Path(sys.executable).with_name("arctune-updater.exe")
+        arguments = [
+            str(helper),
+            archive_path,
+            release.sha256 or "",
+            str(os.getpid()),
+            sys.executable,
+        ]
+        if self._tray.isVisible() or not self.isVisible():
+            arguments.append("--minimized")
+        environment = os.environ.copy()
+        for key in tuple(environment):
+            if key.startswith("_PYI") or key == "_MEIPASS2":
+                environment.pop(key, None)
+        try:
+            subprocess.Popen(
+                arguments,
+                cwd=helper.parent,
+                env=environment,
+                close_fds=True,
+                creationflags=(
+                    getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                ),
+            )
+        except OSError as exc:
+            Path(archive_path).unlink(missing_ok=True)
+            QMessageBox.warning(
+                self,
+                tr("Не удалось запустить обновление", "Could not start updater"),
+                str(exc),
+            )
+            self._install_update_action.setEnabled(True)
+            return
+        self._tray_exit_requested = True
+        self.close()
+
+    @Slot(str)
+    def _on_update_download_failed(self, message: str) -> None:
+        self._update_download_task = None
+        self._install_update_action.setEnabled(self._can_install_update(self._available_release))
+        QMessageBox.warning(
+            self,
+            tr("Обновление не загружено", "Update download failed"),
+            message,
+        )
+
+    @staticmethod
+    def _can_install_update(release: ReleaseInfo | None) -> bool:
+        return bool(
+            release is not None
+            and release.asset_url is not None
+            and release.sha256 is not None
+            and release.asset_size is not None
+            and getattr(sys, "frozen", False)
+            and Path(sys.executable).with_name("arctune-updater.exe").is_file()
+        )
+
+    @Slot()
+    def minimize_to_tray(self) -> None:
+        """Прячем главное окно и показываем системный трей."""
+        self.hide()
+        self._tray.show()
+
+    @Slot()
+    def _restore_from_tray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    @Slot(object)
+    def _on_tray_activated(self, reason: object) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self._restore_from_tray()
+
+    @Slot()
+    def _exit_from_tray(self) -> None:
+        self._tray_exit_requested = True
+        self.close()
 
     def _build_info_menu(self) -> None:
         """Меню «Информация»: обновление данных об устройстве."""
@@ -715,6 +1029,10 @@ class MainWindow(QMainWindow):
         X безопасно: shutdown ставится в очередь один раз.
         """
         self._timer.stop()
+        if not self._tray_exit_requested and load_close_to_tray() and self.isVisible():
+            event.ignore()
+            self.minimize_to_tray()
+            return
         self._overlay.close()  # HUD — не дожидаемся конца shutdown (окно не должно пережить приложение)
         if not self._thread.isRunning():
             super().closeEvent(event)  # потока нет — закрываемся обычным путём
@@ -739,6 +1057,7 @@ class MainWindow(QMainWindow):
         """Поток воркера остановлен: повторяем close — теперь он принимается."""
         if not self._closing:
             return
+        self._tray.hide()
         self.close()
 
 

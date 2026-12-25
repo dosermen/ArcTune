@@ -20,13 +20,15 @@ pip install -e ".[build,gui]"    # PyInstaller, PySide6 и psutil
 # из корня репозитория
 pyinstaller --clean --noconfirm packaging/arctune.spec      # -> dist/arctune.exe (CLI)
 pyinstaller --clean --noconfirm packaging/arctune-gui.spec  # -> dist/arctune-gui.exe (GUI)
+pyinstaller --clean --noconfirm packaging/arctune-updater.spec  # -> dist/arctune-updater.exe
 ```
 
 Иконка берётся из `src/arctuner/gui/assets/arctune.svg`; ICO для Windows
 собран в том же каталоге. Он используется окном GUI и в ресурсах обоих `.exe`.
 
-Результат: `dist/arctune.exe` (onefile, ~9 МБ, консольный) и
-`dist/arctune-gui.exe` (onefile, ~48 МБ, без консольного окна).
+Результат: `dist/arctune.exe` (onefile, консольный), `dist/arctune-gui.exe`
+и `dist/arctune-updater.exe` (onefile, без консольного окна). Для обновления
+оба GUI-файла должны лежать рядом; релизный GUI ZIP уже содержит их вместе.
 
 Все флаги зафиксированы в `packaging/*.spec`, а не в истории шелла —
 сборка воспроизводима. Зачем spec, а не ключи в команде:
@@ -47,6 +49,8 @@ pyinstaller --clean --noconfirm packaging/arctune-gui.spec  # -> dist/arctune-gu
 .\dist\arctune.exe telemetry   # read-only, живые датчики
 .\dist\arctune.exe vf --csv vf.csv
 .\dist\arctune-gui.exe         # окно с 8 вкладками, опрос раз в секунду
+.\dist\arctune-gui.exe --minimized  # старт в системный трей
+Test-Path .\dist\arctune-updater.exe  # updater helper для portable GUI
 ```
 
 Всё read-only проверяется сразу. Команды записи (`set`, `vf --apply`, `autofind`,

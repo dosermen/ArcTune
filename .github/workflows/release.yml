@@ -1,6 +1,6 @@
 name: Release
 
-# Релиз по тегу: git tag -a v0.4.0 -m "release: 0.4.0" && git push origin v0.4.0
+# Релиз по тегу: git tag -a v0.4.5 -m "release: 0.4.5" && git push origin v0.4.5
 # Собирает CLI/GUI exe и публикует GitHub Release с артефактами.
 
 on:
@@ -64,6 +64,7 @@ jobs:
         run: |
           pyinstaller --clean --noconfirm packaging/arctune.spec
           pyinstaller --clean --noconfirm packaging/arctune-gui.spec
+          pyinstaller --clean --noconfirm packaging/arctune-updater.spec
 
       - name: Smoke-чек собранных файлов
         # CLI-exe реально запускаем (--version не трогает карту); GUI-exe
@@ -72,6 +73,7 @@ jobs:
         run: |
           if (-not (Test-Path "dist/arctune.exe")) { Write-Host "нет CLI-exe"; exit 1 }
           if (-not (Test-Path "dist/arctune-gui.exe")) { Write-Host "нет GUI-exe"; exit 1 }
+          if (-not (Test-Path "dist/arctune-updater.exe")) { Write-Host "нет updater helper"; exit 1 }
           ./dist/arctune.exe --version
           if ($LASTEXITCODE -ne 0) { Write-Host "--version: exit $LASTEXITCODE"; exit 1 }
 
@@ -79,7 +81,7 @@ jobs:
         shell: pwsh
         run: |
           Compress-Archive -Path dist/arctune.exe -DestinationPath dist/arctune-cli-x64.zip
-          Compress-Archive -Path dist/arctune-gui.exe -DestinationPath dist/arctune-gui-x64.zip
+          Compress-Archive -Path dist/arctune-gui.exe, dist/arctune-updater.exe -DestinationPath dist/arctune-gui-x64.zip
           $hashes = @(
             Get-FileHash dist/arctune-cli-x64.zip -Algorithm SHA256
             Get-FileHash dist/arctune-gui-x64.zip -Algorithm SHA256
@@ -111,7 +113,7 @@ jobs:
             **ArcTune ${{ github.ref_name }}** — мониторинг и разгон Intel Arc (проверено на B580).
 
             - `arctune-cli-x64.zip` — CLI (`arctune.exe doctor|telemetry|status|set|…`)
-            - `arctune-gui-x64.zip` — GUI (`arctune-gui.exe`, 8 вкладок + оверлей)
+            - `arctune-gui-x64.zip` — GUI (`arctune-gui.exe` + updater helper, 8 вкладок + оверлей)
 
             Разгон — на ваш страх и риск. Требуется установленный драйвер Intel Arc
             с IGCL.dll. Инварианты: нет обхода лимитов, никаких страпов/vBIOS.

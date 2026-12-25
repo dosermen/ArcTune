@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +23,13 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 PySide6 = pytest.importorskip("PySide6", reason="GUI-тесты требуют PySide6 (extra gui)")
+
+
+@pytest.fixture(autouse=True)
+def _disable_background_update_checks(monkeypatch) -> None:
+    """GUI-тесты не должны выполнять реальные сетевые запросы."""
+    monkeypatch.setattr("arctuner.gui.window.automatic_check_due", lambda: False)
+
 
 from PySide6.QtCore import QSettings, Qt  # noqa: E402
 from PySide6.QtWidgets import QGraphicsTextItem  # noqa: E402
@@ -43,6 +51,11 @@ from arctuner.gui.tabs import (  # noqa: E402
     VfTab,
 )
 from arctuner.gui.tabs.overlay import OverlayTab  # noqa: E402
+from arctuner.gui.updates import (  # noqa: E402
+    UPDATE_CHECK_INTERVAL_S,
+    _release_info,
+    automatic_check_due,
+)
 from arctuner.gui.widgets import MetricCard  # noqa: E402
 from arctuner.igcl.api import (  # noqa: E402
     DeviceInfo,
@@ -967,6 +980,18 @@ def test_monitoring_shows_watts_when_available(qapp, snapshot: TelemetrySnapshot
     assert tab._power._value.text() == "70 %"
 
 
+def test_monitoring_board_power(qapp, snapshot: TelemetrySnapshot) -> None:
+    """Полная мощность платы берётся из card_power_w и честно пустеет до базы."""
+    from dataclasses import replace
+
+    tab = MonitoringTab()
+    tab.on_telemetry(replace(snapshot, card_power_w=205.0))
+    assert tab._board_power._value.text() == "205 Вт"
+
+    tab.on_telemetry(snapshot)
+    assert tab._board_power._value.text() == "—"
+
+
 def test_monitoring_vram_watts_and_vr_temps(qapp, snapshot: TelemetrySnapshot) -> None:
     """Ватты памяти + VR-фазы (ядра/память/SA) приходят из нового снимка."""
     from dataclasses import replace
@@ -1081,6 +1106,17 @@ def test_gui_rollback_restores_vram_above_nominal(qapp) -> None:
 
     GpuContext._ROLLBACK_MAP["vramMemSpeedLimit"](_Api(), 1, 21.0)
     assert calls == [21.0]
+
+
+def test_livechart_plots_board_power(qapp) -> None:
+    """Полная мощность платы сохраняется отдельной серией на левую ось."""
+    chart = LiveChart(window_s=60)
+    chart.push(1.0, 55.0, 70.0, 2500.0, board_power=205.0)
+
+    assert chart._samples[-1][8] == 205.0
+    assert chart._board_power_series.count() == 1
+    assert chart._axis_left.max() >= 205.0
+    chart.deleteLater()
 
 
 def test_livechart_axis_grows_beyond_fixed_ranges(qapp) -> None:
@@ -1363,6 +1399,218 @@ def test_autotune_tab_live_sample_chart_and_label(qapp, snapshot) -> None:
 def _silence_no_device_dialog(monkeypatch) -> None:
     """Без карты start() показывает модальное окно — в тестах гасим его."""
     monkeypatch.setattr("arctuner.gui.window.QMessageBox.warning", lambda *a, **k: None)
+    monkeypatch.setattr("arctuner.gui.window.load_close_to_tray", lambda: False)
+    monkeypatch.setattr("arctuner.gui.window.automatic_check_due", lambda: False)
+
+
+def test_startup_settings_defaults(monkeypatch) -> None:
+    """Автозапуск и старт свернутым включены; закрытие в трей по умолчанию тоже."""
+    from arctuner.gui import startup
+
+    class Settings:
+        def value(self, key, default):
+            return default
+
+    monkeypatch.setattr(startup, "QSettings", lambda *_a, **_k: Settings())
+
+    assert startup.load_start_with_windows() is True
+    assert startup.load_start_minimized() is True
+    assert startup.load_close_to_tray() is True
+
+
+def test_update_check_defaults_and_interval(monkeypatch) -> None:
+    """Автоматическая проверка включена по умолчанию и ограничена сутками."""
+    from arctuner.gui import updates
+
+    class Settings:
+        def __init__(self, values: dict[str, object]) -> None:
+            self.values = values
+
+        def value(self, key, default):
+            return self.values.get(key, default)
+
+    settings = Settings({})
+    monkeypatch.setattr(updates, "QSettings", lambda *_a, **_k: settings)
+    assert updates.load_automatic_update_checks() is True
+    assert automatic_check_due(now=UPDATE_CHECK_INTERVAL_S + 1)
+
+    settings.values["updates/last_check"] = 1000
+    assert not automatic_check_due(now=1000 + UPDATE_CHECK_INTERVAL_S - 1)
+    assert automatic_check_due(now=1000 + UPDATE_CHECK_INTERVAL_S)
+
+
+def test_update_release_selection_filters_and_sorts() -> None:
+    """Выбирается самый новый подходящий GitHub-релиз с GUI-архивом."""
+    releases = [
+        {
+            "tag_name": "v0.4.5",
+            "html_url": "https://github.com/dosermen/ArcTune/releases/tag/v0.4.5",
+            "assets": [
+                {
+                    "name": "arctune-gui-x64.zip",
+                    "browser_download_url": "https://github.com/dosermen/ArcTune/releases/download/v0.4.5/arctune-gui-x64.zip",
+                    "digest": "sha256:" + "a" * 64,
+                    "size": 1234,
+                }
+            ],
+        },
+        {
+            "tag_name": "v9.0.0",
+            "html_url": "https://github.com/attacker/ArcTune/releases/tag/v9.0.0",
+            "assets": [{"name": "arctune-gui-x64.zip"}],
+        },
+        {
+            "tag_name": "v8.0.0",
+            "html_url": "https://github.com/dosermen/ArcTune/releases/tag/v8.0.0",
+            "assets": [{"name": "arctune-cli-x64.zip"}],
+        },
+        {
+            "tag_name": "v7.0.0",
+            "html_url": "https://github.com/dosermen/ArcTune/releases/tag/v7.0.0",
+            "draft": True,
+            "assets": [{"name": "arctune-gui-x64.zip"}],
+        },
+        {
+            "tag_name": "v0.4.4",
+            "html_url": "http://github.com/dosermen/ArcTune/releases/tag/v0.4.4",
+            "assets": [{"name": "arctune-gui-x64.zip"}],
+        },
+    ]
+
+    latest = _release_info(releases, current_version="0.4.3")
+    assert latest is not None
+    assert latest.version == "0.4.5"
+    assert latest.asset_url.endswith("arctune-gui-x64.zip")
+    assert latest.sha256 == "a" * 64
+    assert latest.asset_size == 1234
+    assert _release_info(releases, current_version="0.4.5") is None
+
+
+def test_update_download_verifies_digest(tmp_path, monkeypatch) -> None:
+    """Загрузчик сохраняет архив только при совпадении SHA-256 и размера."""
+    import hashlib
+    import io
+
+    from arctuner.gui import updates
+
+    payload = b"signed-by-release-metadata"
+
+    class Response(io.BytesIO):
+        def geturl(self) -> str:
+            return "https://release-assets.githubusercontent.com/assets/asset.zip"
+
+    release = updates.ReleaseInfo(
+        version="0.4.5",
+        page_url="https://github.com/dosermen/ArcTune/releases/tag/v0.4.5",
+        asset_url="https://github.com/dosermen/ArcTune/releases/download/v0.4.5/arctune-gui-x64.zip",
+        sha256=hashlib.sha256(payload).hexdigest(),
+        asset_size=len(payload),
+    )
+    monkeypatch.setattr(updates, "urlopen", lambda *_args, **_kwargs: Response(payload))
+
+    archive = updates.download_release_asset(release)
+    assert archive.read_bytes() == payload
+    archive.unlink()
+
+    bad_release = replace(release, sha256="0" * 64)
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        updates.download_release_asset(bad_release)
+
+    bad_url = replace(release, asset_url="https://example.com/arctune-gui-x64.zip")
+    with pytest.raises(RuntimeError, match="не принадлежит"):
+        updates.download_release_asset(bad_url)
+
+
+def _write_update_archive(path, executable: bytes = b"new gui exe") -> str:
+    import hashlib
+    import zipfile
+
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("arctune-gui.exe", executable)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_update_installer_verifies_archive_before_replacing(tmp_path) -> None:
+    """Неверный digest прекращает установку до ожидания процесса и замены."""
+    from arctuner.gui.updater import install_update_archive
+
+    target = tmp_path / "arctune-gui.exe"
+    target.write_bytes(b"old gui exe")
+    archive = tmp_path / "update.zip"
+    digest = _write_update_archive(archive)
+    waits: list[int] = []
+
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        install_update_archive(
+            archive,
+            "0" * 64,
+            123,
+            executable_path=target,
+            wait_for_process=waits.append,
+            launch_executable=lambda *_args: None,
+        )
+
+    assert target.read_bytes() == b"old gui exe"
+    assert waits == []
+    assert digest != "0" * 64
+
+
+def test_update_installer_keeps_backup_and_relaunches(tmp_path) -> None:
+    """Успешная установка сохраняет старый EXE и запускает новый со штатным флагом."""
+    from arctuner.gui.updater import install_update_archive
+
+    target = tmp_path / "arctune-gui.exe"
+    target.write_bytes(b"old gui exe")
+    archive = tmp_path / "update.zip"
+    digest = _write_update_archive(archive)
+    launches: list[tuple[object, tuple[str, ...]]] = []
+
+    backup = install_update_archive(
+        archive,
+        digest,
+        123,
+        executable_path=target,
+        restart_minimized=True,
+        wait_for_process=lambda pid: assert_wait_pid(pid, 123),
+        launch_executable=lambda path, args: launches.append((path, tuple(args))),
+    )
+
+    assert target.read_bytes() == b"new gui exe"
+    assert backup.read_bytes() == b"old gui exe"
+    assert launches == [(target, ("--minimized",))]
+
+
+def test_update_installer_rolls_back_if_relaunch_fails(tmp_path) -> None:
+    """Если новый EXE не стартовал, старый возвращается и повторно запускается."""
+    from arctuner.gui.updater import install_update_archive
+
+    target = tmp_path / "arctune-gui.exe"
+    target.write_bytes(b"old gui exe")
+    archive = tmp_path / "update.zip"
+    digest = _write_update_archive(archive)
+    attempts: list[Path] = []
+
+    def launch(path, _arguments):
+        attempts.append(path)
+        if len(attempts) == 1:
+            raise OSError("synthetic launch failure")
+
+    with pytest.raises(RuntimeError, match="старая версия восстановлена и запущена"):
+        install_update_archive(
+            archive,
+            digest,
+            123,
+            executable_path=target,
+            wait_for_process=lambda _pid: None,
+            launch_executable=launch,
+        )
+
+    assert target.read_bytes() == b"old gui exe"
+    assert len(attempts) == 2
+
+
+def assert_wait_pid(actual: int, expected: int) -> None:
+    assert actual == expected
 
 
 def _wait_worker_stopped(win, timeout_ms: int = 5000) -> bool:
@@ -1405,6 +1653,25 @@ def test_close_stops_worker_thread_without_blocking(qapp, monkeypatch) -> None:
     assert _wait_worker_stopped(win), "поток воркера не завершился за 5 с"
     assert win._worker._ctx.is_open is False  # ctlClose выполнен
     assert win.close() is True  # повторный close уже принимается
+
+
+def test_close_to_tray_hides_window_without_shutdown(qapp, monkeypatch) -> None:
+    """X с включенным сворачиванием прячет окно, не закрывая IGCL-сессию."""
+    from arctuner.gui.window import MainWindow
+
+    _silence_no_device_dialog(monkeypatch)
+    monkeypatch.setattr("arctuner.gui.window.load_close_to_tray", lambda: True)
+    win = MainWindow()
+    win.show()
+
+    assert win.close() is False
+    assert win.isVisible() is False
+    assert win._tray.isVisible() is True
+    assert win._thread.isRunning() is True
+
+    win._tray_exit_requested = True
+    win.close()
+    assert _wait_worker_stopped(win), "трей: поток воркера не завершился за 5 с"
 
 
 def test_repeated_close_is_safe_and_shuts_down_once(qapp, monkeypatch) -> None:

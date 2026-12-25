@@ -91,6 +91,7 @@ CELL_LABELS_EN: dict[str, str] = {
     "cpu_temp": "CPU Temperature",
     "media_load": "Media",
     "fps": "FPS",
+    "board_power": "Board Power",
 }
 
 
@@ -136,6 +137,7 @@ DEFAULT_OPACITY: float = 0.85
 _CELLS: tuple[tuple[str, str, str, str | None], ...] = (
     ("temp", "Температура", "°C", "temp"),
     ("power", "Питание", "Вт", "power"),
+    ("board_power", "Плата", "Вт", "power"),
     ("freq", "Ядро", "МГц", "freq"),
     ("load", "Загрузка", "%", "load"),
     ("media_load", "Медиа", "%", "load"),
@@ -736,6 +738,7 @@ class OverlayWindow(QWidget):
             self._cells["power"].set_value(snap.gpu_power_w, unit="Вт", tooltip=pct)
         else:
             self._cells["power"].set_value(snap.gpu_power_percent, unit="%")
+        self._cells["board_power"].set_value(snap.card_power_w)
         self._cells["freq"].set_value(snap.gpu_freq_mhz)
         self._cells["fps"].set_value(snap.fps)
         # Загрузка ядра: % приходит из LoadMeter (ΔactiveTime/Δtimestamp), у

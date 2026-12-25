@@ -101,6 +101,11 @@ igdkmdnd64.sys      ← ядерный драйвер Arc (B580)
 - Активность: `globalActivityCounter`, `renderComputeActivityCounter`,
   `mediaActivityCounter`
 - Питание: `gpuPowerPercent`, `gpuOverVoltagePercent`
+
+Из счётчиков энергии `PowerMeter` дополнительно возвращает среднюю мощность ядра,
+памяти и всей платы: `gpu_power_w`, `vram_power_w`, `card_power_w` (`ΔE/Δt` в ваттах).
+Полная мощность платы берётся из `totalCardEnergyCounter`; до второго отсчёта значение
+остаётся `None` и в GUI показано как прочерк.
 - Пропускная способность памяти: `vramReadBandwidth`, `vramWriteBandwidth`
   (единицы `BANDWIDTH_MBPS`)
 

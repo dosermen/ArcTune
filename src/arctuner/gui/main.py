@@ -53,6 +53,7 @@ def run() -> int:
     from arctuner.gui.errors import GuiExceptionHandler
     from arctuner.gui.icons import app_icon
     from arctuner.gui.scale import apply_qt_scale
+    from arctuner.gui.startup import sync_startup_entry
     from arctuner.gui.theme import apply_theme, load_theme
     from arctuner.gui.window import MainWindow
 
@@ -72,8 +73,12 @@ def run() -> int:
     # Fusion + палитра + QSS до создания окна: вид не зависит от стиля Windows.
     apply_theme(app, load_theme() == "dark")
 
+    sync_startup_entry()
     window = MainWindow()
-    window.show()
+    if "--minimized" in sys.argv:
+        window.minimize_to_tray()
+    else:
+        window.show()
     return app.exec()
 
 

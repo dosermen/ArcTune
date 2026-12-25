@@ -27,10 +27,25 @@ from arctuner.gui.theme import (
 from arctuner.i18n import tr
 from arctuner.igcl.api import TelemetrySnapshot
 
-MINI_CHART_SERIES: tuple[str, ...] = ("temp", "power", "load", "vram", "freq", "fps")
+MINI_CHART_SERIES: tuple[str, ...] = (
+    "temp",
+    "power",
+    "board_power",
+    "load",
+    "vram",
+    "freq",
+    "fps",
+)
 MINI_CHART_WINDOWS: tuple[int, ...] = (30, 60, 120)
 MINI_CHART_SIZES: tuple[str, ...] = ("compact", "wide")
-DEFAULT_MINI_CHART_SERIES: tuple[str, ...] = ("temp", "power", "load", "freq", "fps")
+DEFAULT_MINI_CHART_SERIES: tuple[str, ...] = (
+    "temp",
+    "power",
+    "board_power",
+    "load",
+    "freq",
+    "fps",
+)
 DEFAULT_MINI_CHART_WINDOW = 60
 DEFAULT_MINI_CHART_SIZE = "compact"
 _SIZE_DIMENSIONS: dict[str, tuple[int, int]] = {
@@ -49,6 +64,7 @@ _EVENT_COLORS = {
 _METRICS: dict[str, tuple[str, str, QColor, str]] = {
     "temp": ("Temperature, °C", "Температура, °C", QColor(SERIES_TEMP), "left"),
     "power": ("Power, %", "Мощность, %", QColor(SERIES_POWER), "left"),
+    "board_power": ("Board Power, W", "Плата, Вт", QColor(SERIES_POWER), "left"),
     "load": ("GPU Load, %", "Загрузка, %", QColor(SERIES_LOAD), "left"),
     "vram": ("VRAM Used, %", "Память, %", QColor(SERIES_VRAM), "left"),
     "freq": ("Frequency, MHz", "Частота, МГц", QColor(SERIES_FREQ), "freq"),
@@ -249,6 +265,7 @@ class MiniChart(QChartView):
         values: dict[str, float | None] = {
             "temp": snap.gpu_temp_c,
             "power": snap.gpu_power_percent,
+            "board_power": snap.card_power_w,
             "load": snap.gpu_load_percent,
             "vram": snap.vram_percent,
             "freq": snap.gpu_freq_mhz,

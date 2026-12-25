@@ -118,8 +118,8 @@ def test_live_chart_neon_style(qapp) -> None:
     # тема мониторинга не участвует (set_dark — no-op, вид задаёт только стиль)
     assert chart.theme() == QChart.ChartTheme.ChartThemeLight
 
-    assert len(live._glow.tracked) == 5
-    assert len(live._glow.twins) == 5
+    assert len(live._glow.tracked) == 6
+    assert len(live._glow.twins) == 6
     before = len(live._glow.tracked)
     live._glow.track(live._load_series)  # повторный track — no-op (гард двойной регистрации)
     assert len(live._glow.tracked) == before

@@ -102,6 +102,7 @@ class LiveChart(QChartView):
                 float | None,
                 float | None,
                 float | None,
+                float | None,
             ]
         ] = deque(maxlen=window_s * 2)
         self._cpu_samples: deque[tuple[float, float | None, float | None, float | None]] = deque(
@@ -111,6 +112,7 @@ class LiveChart(QChartView):
         self._temp_series = self._make_series(tr("Температура, °C", "Temperature, °C"), _TEMP_COLOR)
         self._power_series = self._make_series(tr("Мощность, %", "Power, %"), _POWER_COLOR)
         self._freq_series = self._make_series(tr("Частота, МГц", "Frequency, MHz"), _FREQ_COLOR)
+        self._board_power_series = self._make_series(tr("Плата, Вт", "Board, W"), _POWER_COLOR)
         self._load_series = self._make_series(tr("Загрузка, %", "GPU Load, %"), _LOAD_COLOR)
         self._vram_series = self._make_series(tr("Память, %", "VRAM Used, %"), _VRAM_COLOR)
         self._cpu_load_series: QLineSeries | None = None
@@ -125,7 +127,7 @@ class LiveChart(QChartView):
 
         self._axis_left = QValueAxis()
         self._axis_left.setRange(0.0, 100.0)
-        self._axis_left.setTitleText("°C / %")
+        self._axis_left.setTitleText(tr("°C / % / Вт", "°C / % / W"))
 
         self._axis_right = QValueAxis()
         self._axis_right.setRange(0.0, 3300.0)
@@ -148,6 +150,7 @@ class LiveChart(QChartView):
             self._load_series,
             self._vram_series,
             self._freq_series,
+            self._board_power_series,
         ):
             chart.addSeries(series)
         chart.addAxis(self._axis_x, Qt.AlignmentFlag.AlignBottom)
@@ -164,6 +167,8 @@ class LiveChart(QChartView):
         self._vram_series.attachAxis(self._axis_left)
         self._freq_series.attachAxis(self._axis_x)
         self._freq_series.attachAxis(self._axis_right)
+        self._board_power_series.attachAxis(self._axis_x)
+        self._board_power_series.attachAxis(self._axis_left)
         chart.legend().setVisible(True)
         chart.legend().setAlignment(Qt.AlignmentFlag.AlignBottom)
         self.setChart(chart)
@@ -178,6 +183,7 @@ class LiveChart(QChartView):
             self._load_series,
             self._vram_series,
             self._freq_series,
+            self._board_power_series,
         ):
             self._glow.track(series)
         # Минимум, при котором оси не сжимаются: заголовок оси («секунды»)
@@ -200,6 +206,7 @@ class LiveChart(QChartView):
         vram: float | None = None,
         media: float | None = None,
         fps: float | None = None,
+        board_power: float | None = None,
     ) -> None:
         """Добавляет снимок и перерисовывает.
 
@@ -207,12 +214,13 @@ class LiveChart(QChartView):
         бы картинку). load/vram/media/fps могут отсутствовать: данные ещё не
         накоплены либо источник недоступен; такие точки не рисуются как нули.
         """
-        self._samples.append((t, temp, power, freq, load, vram, media, fps))
+        self._samples.append((t, temp, power, freq, load, vram, media, fps, board_power))
         self._replace(self._temp_series, 1)
         self._replace(self._power_series, 2)
         self._replace(self._load_series, 4)
         self._replace(self._vram_series, 5)
         self._replace(self._freq_series, 3)
+        self._replace(self._board_power_series, 8)
         if self._media_series is not None:  # опциональная серия — лениво
             self._replace(self._media_series, 6)
         if self._fps_series is not None:
@@ -222,7 +230,7 @@ class LiveChart(QChartView):
         self._axis_x.setMin(max(0.0, t - self._window_s))
         # Адаптивные потолки: стартовые шкалы (0…100 и 0…3300) расширяются,
         # если данные вышли за них — иначе точки молча обрезались бы по краю.
-        left = [temp, power, *(v for v in (load, vram, media) if v is not None)]
+        left = [temp, power, *(v for v in (load, vram, media, board_power) if v is not None)]
         self._raise_axis(self._axis_left, max(left), 10.0)
         self._raise_axis(self._axis_right, freq, 100.0)
         if fps is not None:
@@ -358,6 +366,7 @@ class LiveChart(QChartView):
             self._load_series,
             self._vram_series,
             self._freq_series,
+            self._board_power_series,
         ):
             series.clear()
         if self._media_series is not None:

@@ -57,6 +57,9 @@ _NOTES: dict[str, str] = {
     "артефакты и вылеты. Ключевой датчик при разгоне памяти.",
     "vram_power": "Мощность памяти в ваттах — из счётчика энергии vramEnergyCounter "
     "(read-only, честные джоули).",
+    "board_power": "Полная мощность платы в ваттах — из счётчика общей энергии "
+    "totalCardEnergyCounter. Расчёт ΔE/Δt учитывает потребление всей дискретной карты, "
+    "не только кристалла и памяти.",
     "activity": "Накопленное время занятости GPU (секунды активной работы). Растёт "
     "только под нагрузкой; в простое счётчик может стоять на месте — это норма, "
     "а не сбой. Нужен для дельт и реплея инцидентов.",
@@ -86,6 +89,7 @@ _NOTES_EN: dict[str, str] = {
     "vram_voltage": "Memory voltage. Fixed at 1.35 V on B580; the driver does not allow changing it.",
     "vram_temp": "GDDR6 chip temperature (6× Samsung SC20). Memory overheating can cause errors, artifacts, and crashes.",
     "vram_power": "Memory power in watts, calculated from the vramEnergyCounter (read-only energy counter).",
+    "board_power": "Total board power in watts, calculated from the totalCardEnergyCounter. The ΔE/Δt value covers the entire discrete card, not only the GPU die and VRAM.",
     "activity": "Accumulated GPU active time in seconds. It grows under load and may stand still at idle — that is normal.",
     "load": "GPU core utilization: the share of time the GPU was active during the polling interval (ΔactiveTime/Δtimestamp for the RENDER group, render+compute). Available after the second sample.",
     "vram_used": "VRAM used / available (GiB), from ctlMemoryGetState (used = size − free). The available amount may be below physical 12 GiB because the driver reserves memory.",
@@ -152,6 +156,12 @@ class MonitoringTab(QWidget):
             note=note("vram_used"),
         )
         self._fps = MetricCard(tr("FPS", "FPS"), "FPS", accent="fps", note=note("fps"))
+        self._board_power = MetricCard(
+            tr("Плата, Вт", "Board, W"),
+            tr("Вт", "W"),
+            accent="power",
+            note=note("board_power"),
+        )
 
         grid = QGridLayout()
         grid.setSpacing(8)
@@ -163,7 +173,7 @@ class MonitoringTab(QWidget):
             grid.addWidget(card, 1, col)
         for col, card in enumerate((self._activity, self._gpu_vr, self._vram_vr, self._sa_vr)):
             grid.addWidget(card, 2, col)
-        for col, card in enumerate((self._load, self._vram_used, self._fps)):
+        for col, card in enumerate((self._load, self._vram_used, self._fps, self._board_power)):
             grid.addWidget(card, 3, col)
 
         self._limits = QLabel(tr("Ограничение: —", "Limit: —"))
@@ -294,6 +304,8 @@ class MonitoringTab(QWidget):
         self._vram_temp.set_value(snap.vram_temp_c)
         # Ватты памяти — тот же PowerMeter, третий счётчик; до второго тика — «—».
         self._vram_power.set_value(snap.vram_power_w)
+        # Полная мощность платы — счётчик totalCardEnergyCounter из IGCL.
+        self._board_power.set_value(snap.card_power_w)
         # VR-температуры: перегрев фаз питания не виден по датчикам ядра/памяти.
         self._gpu_vr.set_value(snap.gpu_vr_temp_c)
         self._vram_vr.set_value(snap.vram_vr_temp_c)
@@ -345,6 +357,7 @@ class MonitoringTab(QWidget):
                 snap.vram_percent,
                 snap.media_load_percent,
                 snap.fps,
+                snap.card_power_w,
             )
             self._t_last = t
 

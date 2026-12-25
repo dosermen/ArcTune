@@ -42,6 +42,12 @@ Implemented and verified on a live B580:
   overlay) with charts and write confirmations; a standalone `arctune-gui.exe`
 - ✅ **CPU telemetry in the GUI** — load and frequency via psutil, core temperatures
   via Core Temp read-only shared memory; chart series and overlay cells are independently configurable.
+- ✅ **Full board power** — average total-card power from `totalCardEnergyCounter`,
+  shown in watts in Monitoring, the HUD, and live charts.
+- ✅ **Startup and system tray** — ArcTune starts with Windows and minimized to the tray
+  by default; startup, minimized-start, and close-to-tray options are in the Tools menu.
+- ✅ **Application updates** — daily or on-demand checks, GUI archive SHA-256 validation
+  against the GitHub API, and a separate installer helper with backup and rollback.
 - ✅ **FPS in the GUI** — foreground application average over the last second via
   PresentMon API; requires the PresentMon service and Windows Performance Log Users access.
 - ✅ **On-screen overlay (HUD)** — always-on-top telemetry over games/benchmarks with

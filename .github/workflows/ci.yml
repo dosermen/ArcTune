@@ -52,6 +52,7 @@ jobs:
           pip install -e ".[build]"
           pyinstaller --clean --noconfirm packaging/arctune.spec
           pyinstaller --clean --noconfirm packaging/arctune-gui.spec
+          pyinstaller --clean --noconfirm packaging/arctune-updater.spec
 
       - name: Smoke-чек собранных файлов
         # Test-Path печатает True/False, но не выставляет $LASTEXITCODE —
@@ -64,6 +65,10 @@ jobs:
           }
           if (-not (Test-Path "dist/arctune-gui.exe")) {
             Write-Host "dist/arctune-gui.exe не собран"
+            exit 1
+          }
+          if (-not (Test-Path "dist/arctune-updater.exe")) {
+            Write-Host "dist/arctune-updater.exe не собран"
             exit 1
           }
           ./dist/arctune.exe --version
